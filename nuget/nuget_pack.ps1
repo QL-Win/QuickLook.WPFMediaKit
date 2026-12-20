@@ -11,7 +11,7 @@ Write-Host @"
 
 $root = Split-Path $PSScriptRoot -Parent
 
-# nuget pack does not build EVR Presenter; it has to be built (Release, Win32 and x64) beforehand.
+# Packing the nuspec requires both Release builds of EVR Presenter.
 $nativeDlls = 'EVR Presenter\bin\Release\x86\EVRPresenter32.dll', 'EVR Presenter\bin\Release\x64\EVRPresenter64.dll'
 $missing = $nativeDlls | Where-Object { -not (Test-Path (Join-Path $root $_)) }
 if ($missing) {
@@ -21,5 +21,5 @@ if ($missing) {
 dotnet build (Join-Path $root 'Source\WPF MediaKit.csproj') -c Release
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-nuget pack (Join-Path $PSScriptRoot 'Package.nuspec') -OutputDirectory $PSScriptRoot -NonInteractive
+dotnet pack (Join-Path $PSScriptRoot 'Package.nuspec') --output $PSScriptRoot
 exit $LASTEXITCODE
