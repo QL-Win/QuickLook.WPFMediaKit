@@ -4,6 +4,21 @@ All notable changes to QuickLook.WPFMediaKit are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [3.0.2] - 2026-12-20
+
+### Added
+
+- .NET 11 support for the library and test app. The NuGet package includes a dedicated `net11.0-windows7.0` build.
+
+### Changed
+
+- The test app now prefers locally built Release versions of the EVR presenter DLLs. It copies the selected DLLs on every build, including when it falls back to the bundled versions.
+
+### Fixed
+
+- The EVR presenter now uses the source video's color metadata instead of forcing BT.709.
+- Full-range YUV video no longer loses shadow and highlight detail when the EVR mixer expands the luminance range.
+
 ## [3.0.1] - 2026-10-12
 
 This release changes the DirectShowLib assembly that the package depends on. Projects that reference `DirectShowLib-2005` directly must switch to `DirectShowLib`.
@@ -145,7 +160,8 @@ This repository is a fork of [WPF MediaKit](https://github.com/Sascha-L/WPF-Medi
 
 - The EVR presenter no longer requires the DirectX March 2009 runtimes (thanks to Siegfried Krüger).
 
-[Unreleased]: https://github.com/QL-Win/QuickLook.WPFMediaKit/compare/3.0.1...HEAD
+[Unreleased]: https://github.com/QL-Win/QuickLook.WPFMediaKit/compare/3.0.2...HEAD
+[3.0.2]: https://github.com/QL-Win/QuickLook.WPFMediaKit/compare/3.0.1...3.0.2
 [3.0.1]: https://github.com/QL-Win/QuickLook.WPFMediaKit/compare/2.3.4...3.0.1
 [2.3.4]: https://github.com/QL-Win/QuickLook.WPFMediaKit/compare/2.3.3...2.3.4
 [2.3.3]: https://github.com/QL-Win/QuickLook.WPFMediaKit/compare/2.3.2...2.3.3

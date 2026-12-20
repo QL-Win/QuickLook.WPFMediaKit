@@ -26,6 +26,7 @@ jobs:
           dotnet-version: |
             8.0.x
             10.0.x
+            11.0.x
 
       - uses: microsoft/setup-msbuild@v2
 
@@ -77,6 +78,9 @@ jobs:
             'lib/net8.0-windows7.0/QuickLook.WPFMediaKit.xml'
             'lib/net10.0-windows7.0/QuickLook.WPFMediaKit.dll'
             'lib/net10.0-windows7.0/QuickLook.WPFMediaKit.xml'
+            'lib/net11.0-windows7.0/QuickLook.WPFMediaKit.dll'
+            'lib/net11.0-windows7.0/QuickLook.WPFMediaKit.xml'
+            'lib/net11.0-windows7.0/QuickLook.WPFMediaKit.pdb'
             'runtimes/win-x86/native/EVRPresenter32.dll'
             'runtimes/win-x64/native/EVRPresenter64.dll'
           )
@@ -145,27 +149,18 @@ jobs:
           '@
 
           $scenarios = @(
-            @{
-              Name   = 'net8.0-windows build'
-              Tfm    = 'net8.0-windows'
-              Native = 'runtimes/win-x64/native/EVRPresenter64.dll', 'runtimes/win-x86/native/EVRPresenter32.dll'
-            }
-            @{
-              Name   = 'net8.0-windows publish win-x64'
-              Tfm    = 'net8.0-windows'
-              Rid    = 'win-x64'
-              Native = @('EVRPresenter64.dll')
-            }
-            @{
-              Name   = 'net10.0-windows build'
-              Tfm    = 'net10.0-windows'
-              Native = 'runtimes/win-x64/native/EVRPresenter64.dll', 'runtimes/win-x86/native/EVRPresenter32.dll'
-            }
-            @{
-              Name   = 'net10.0-windows publish win-x64'
-              Tfm    = 'net10.0-windows'
-              Rid    = 'win-x64'
-              Native = @('EVRPresenter64.dll')
+            foreach ($tfm in 'net8.0-windows', 'net10.0-windows', 'net11.0-windows') {
+              @{
+                Name   = "$tfm build"
+                Tfm    = $tfm
+                Native = 'runtimes/win-x64/native/EVRPresenter64.dll', 'runtimes/win-x86/native/EVRPresenter32.dll'
+              }
+              @{
+                Name   = "$tfm publish win-x64"
+                Tfm    = $tfm
+                Rid    = 'win-x64'
+                Native = @('EVRPresenter64.dll')
+              }
             }
             @{
               Name   = 'net462 build'
