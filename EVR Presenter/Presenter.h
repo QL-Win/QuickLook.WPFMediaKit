@@ -171,7 +171,7 @@ protected:
 	HRESULT ConfigureMixer(IMFTransform *pMixer);
 
 	// Formats
-	HRESULT CreateOptimalVideoType(IMFMediaType* pProposed, IMFMediaType **ppOptimal);
+	HRESULT CreateOptimalVideoType(IMFMediaType *pProposed, IMFMediaType *pInputType, IMFMediaType **ppOptimal);
 	HRESULT CalculateOutputRectangle(IMFMediaType *pProposed, RECT *prcOutput);
 	HRESULT SetMediaType(IMFMediaType *pMediaType);
 	HRESULT IsMediaTypeSupported(IMFMediaType *pMediaType);

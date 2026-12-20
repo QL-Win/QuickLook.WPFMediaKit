@@ -1159,6 +1159,11 @@ HRESULT EVRCustomPresenter::RenegotiateMediaType()
 
   if (!m_pMixer) return MF_E_INVALIDREQUEST;
 
+  // The reference stream may have no type yet, or gain color metadata
+  // after the first frame. Read it again on each negotiation.
+  IMFMediaType *pInputType = NULL;
+  (void)m_pMixer->GetInputCurrentType(0, &pInputType);
+
   // Loop through all of the mixer's proposed output types.
   for(DWORD iTypeIndex = 0; hr != MF_E_NO_MORE_TYPES; iTypeIndex++)
   {
@@ -1172,8 +1177,7 @@ HRESULT EVRCustomPresenter::RenegotiateMediaType()
     if(IsMediaTypeSupported(pMixerType)!=S_OK) continue;
 
     // Step 3. Adjust the mixer's type to match our requirements.
-    //Create a clone of the suggested outputtype
-    hr = CreateOptimalVideoType(pMixerType, &pOptimalType);
+    hr = CreateOptimalVideoType(pMixerType, pInputType, &pOptimalType);
 
     // Step 4. Check if the mixer will accept this media type.
     if (SUCCEEDED(hr))
@@ -1209,6 +1213,7 @@ HRESULT EVRCustomPresenter::RenegotiateMediaType()
     SetMediaType(NULL);
   }
 
+  SafeRelease(&pInputType);
   SafeRelease(&pMixerType);
   SafeRelease(&pOptimalType);
   SafeRelease(&pPreferedType);
@@ -1497,18 +1502,55 @@ HRESULT EVRCustomPresenter::CancelFrameStep()
 }
 
 
+static HRESULT SetMixerColorInfo(IMFMediaType *pInputType, IMFMediaType *pOutputType)
+{
+  MFNominalRange outputRange = MFNominalRange_0_255;
+  if (pInputType)
+  {
+    // Match the source, including the absence of optional color attributes.
+    static const GUID *const colorKeys[] = {
+      &MF_MT_VIDEO_PRIMARIES, &MF_MT_TRANSFER_FUNCTION, &MF_MT_YUV_MATRIX,
+      &MF_MT_VIDEO_CHROMA_SITING, &MF_MT_VIDEO_LIGHTING
+    };
+    for (const GUID *key : colorKeys)
+    {
+      UINT32 value;
+      const HRESULT hr = SUCCEEDED(pInputType->GetUINT32(*key, &value))
+        ? pOutputType->SetUINT32(*key, value)
+        : pOutputType->DeleteItem(*key);
+      if (FAILED(hr)) return hr;
+    }
+
+    // As in MPC-HC, compensate for the EVR mixer treating YUV as limited
+    // range. Requesting 16-235 cancels its expansion for full-range YUV.
+    const UINT32 inputRange = MFGetAttributeUINT32(pInputType, MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_Unknown);
+    DWORD format;
+    if (inputRange == MFNominalRange_0_255 &&
+        SUCCEEDED(GetFourCC(pInputType, &format)) && MFIsFormatYUV(format))
+    {
+      outputRange = MFNominalRange_16_235;
+    }
+  }
+
+  return pOutputType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, outputRange);
+}
+
 //-----------------------------------------------------------------------------
 // CreateOptimalVideoType
 //
 // Converts a proposed media type from the mixer into a type that is suitable for the presenter.
 //
 // pProposedType: Media type that we got from the mixer.
-// ppOptimalType: Receives the modfied media type.
+// pInputType: Current reference stream type, if available.
+// ppOptimalType: Receives the modified media type.
 //
 // The presenter will attempt to set ppOptimalType as the mixer's output format.
 //-----------------------------------------------------------------------------
 
-HRESULT EVRCustomPresenter::CreateOptimalVideoType(IMFMediaType* pProposedType, IMFMediaType **ppOptimalType)
+HRESULT EVRCustomPresenter::CreateOptimalVideoType(
+  IMFMediaType *pProposedType,
+  IMFMediaType *pInputType,
+  IMFMediaType **ppOptimalType)
 {
   HRESULT hr = S_OK;
 
@@ -1537,11 +1579,7 @@ HRESULT EVRCustomPresenter::CreateOptimalVideoType(IMFMediaType* pProposedType, 
   // Calculate the output rectangle based on the media type.
   CHECK_HR(hr = CalculateOutputRectangle(pProposedType, &rcOutput));
 
-  // Set the extended color information: Use BT.709
-  CHECK_HR(hr = pMTOptimal->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709));
-  CHECK_HR(hr = pMTOptimal->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709));
-  CHECK_HR(hr = pMTOptimal->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_0_255));
-  CHECK_HR(hr = pMTOptimal->SetUINT32(MF_MT_VIDEO_LIGHTING, MFVideoLighting_office));
+  CHECK_HR(hr = SetMixerColorInfo(pInputType, pMTOptimal));
 
   // Set the target rect dimensions.
   CHECK_HR(hr = MFSetAttributeSize(pMTOptimal, MF_MT_FRAME_SIZE, rcOutput.right, rcOutput.bottom));

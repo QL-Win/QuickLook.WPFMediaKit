@@ -18,13 +18,17 @@
     <Resource Include="Logo.ico" />
   </ItemGroup>
 
+  <!-- Prefer the native builds used by NuGet when available. -->
+  <PropertyGroup>
+    <EvrPresenter32>..\EVR Presenter\bin\Release\x86\EVRPresenter32.dll</EvrPresenter32>
+    <EvrPresenter64>..\EVR Presenter\bin\Release\x64\EVRPresenter64.dll</EvrPresenter64>
+    <EvrPresenter32 Condition="!Exists('$(EvrPresenter32)')">EVRPresenter32.dll</EvrPresenter32>
+    <EvrPresenter64 Condition="!Exists('$(EvrPresenter64)')">EVRPresenter64.dll</EvrPresenter64>
+  </PropertyGroup>
+
   <ItemGroup>
-    <Content Include="EVRPresenter32.dll">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </Content>
-    <Content Include="EVRPresenter64.dll">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </Content>
+    <Content Include="$(EvrPresenter32)" Link="EVRPresenter32.dll" CopyToOutputDirectory="Always" />
+    <Content Include="$(EvrPresenter64)" Link="EVRPresenter64.dll" CopyToOutputDirectory="Always" />
   </ItemGroup>
 
 </Project>
