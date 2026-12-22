@@ -318,6 +318,12 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
         public bool EnableLAVHardwareAcceleration { get; set; }
 
         /// <summary>
+        /// Request full-range RGB32 from LAV when hardware acceleration and global
+        /// configuration are disabled. Set before opening the source.
+        /// </summary>
+        public bool UseSoftwareRgb32 { get; set; }
+
+        /// <summary>
         /// When true, the player will use a global/shared LAV configuration
         /// and will not apply per-graph runtime/configuration changes such
         /// as calling SetRuntimeConfig or setting HW accel options.
@@ -398,7 +404,7 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
                 DirectShowUtil.AddFilterToGraph(m_graph, Splitter, LAVFilterDirectory, Guid.Empty);
 
                 IBaseFilter videoDecoderFilter = DirectShowUtil.AddFilterToGraph(m_graph, VideoDecoder, LAVFilterDirectory, Guid.Empty);
-                ConfigureLAVVideoHardwareAcceleration(videoDecoderFilter);
+                ConfigureLAVVideo(videoDecoderFilter);
 
                 try
                 {
@@ -754,7 +760,22 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
             DirectShowUtil.AddFilterToGraph(m_graph, audioDecoder, LAVFilterDirectory, Guid.Empty);
         }
 
-        private void ConfigureLAVVideoHardwareAcceleration(IBaseFilter videoDecoderFilter)
+        private static void ConfigureSoftwareRgb32(ILAVVideoSettings settings)
+        {
+            const uint fullRange = 2;
+            const LAVOutPixFmts rgb = LAVOutPixFmts.LAVOutPixFmt_RGB32;
+            DsError.ThrowExceptionForHR(settings.SetRGBOutputRange(fullRange));
+            DsError.ThrowExceptionForHR(settings.SetPixelFormat(rgb, true));
+
+            // LAV prefers native YUV formats whenever they are also enabled.
+            foreach (LAVOutPixFmts format in Enum.GetValues(typeof(LAVOutPixFmts)))
+            {
+                if (format != LAVOutPixFmts.LAVOutPixFmt_None && format != rgb)
+                    DsError.ThrowExceptionForHR(settings.SetPixelFormat(format, false));
+            }
+        }
+
+        private void ConfigureLAVVideo(IBaseFilter videoDecoderFilter)
         {
             try
             {
@@ -776,7 +797,11 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
                 }
 
                 if (!EnableLAVHardwareAcceleration)
+                {
+                    if (UseSoftwareRgb32)
+                        ConfigureSoftwareRgb32(settings);
                     return;
+                }
 
                 // Check for CUDA support first since it is generally more performant,
                 // and if not available fallback to DXVA2 Native
@@ -819,7 +844,7 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
             }
             catch (Exception ex)
             {
-                log.Error(ex, "Failed to configure LAV Video hardware acceleration.");
+                log.Error(ex, "Failed to configure LAV Video.");
             }
         }
 

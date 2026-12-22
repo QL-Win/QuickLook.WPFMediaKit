@@ -1521,12 +1521,9 @@ static HRESULT SetMixerColorInfo(IMFMediaType *pInputType, IMFMediaType *pOutput
       if (FAILED(hr)) return hr;
     }
 
-    // As in MPC-HC, compensate for the EVR mixer treating YUV as limited
-    // range. Requesting 16-235 cancels its expansion for full-range YUV.
-    const UINT32 inputRange = MFGetAttributeUINT32(pInputType, MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_Unknown);
-    DWORD format;
-    if (inputRange == MFNominalRange_0_255 &&
-        SUCCEEDED(GetFourCC(pInputType, &format)) && MFIsFormatYUV(format))
+    // Match MPC-HC's full-range output. Request 16-235 to cancel the
+    // EVR mixer's expansion when the input is already full range.
+    if (MFGetAttributeUINT32(pInputType, MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_Unknown) == MFNominalRange_0_255)
     {
       outputRange = MFNominalRange_16_235;
     }
