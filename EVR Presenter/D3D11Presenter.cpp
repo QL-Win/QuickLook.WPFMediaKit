@@ -131,12 +131,16 @@ HRESULT D3D11Presenter::Initialize(const VideoFormat& format, ID3D11Device* deco
         return CreateShaders(color, ranks);
     }
 
-    // A shader-resource-only texture cannot be a video processor input.
-    TRY_HR(device->CreateTexture2D(&desc, nullptr, &input));
     const bool deep = video.format == DXGI_FORMAT_P010 || video.format == DXGI_FORMAT_P016;
+    const bool canSamplePlanes = video.Is420() && video.scan == D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+    // The processor's BT.709 intermediate can tint neutral HLG pixels before
+    // matrix correction. Decode the original YUV planes directly when possible.
+    const bool sampleHLG = color.HLG() && canSamplePlanes;
     HRESULT hr = E_FAIL;
-    if (SUCCEEDED(device.As(&videoDevice)) && SUCCEEDED(context.As(&videoContext)))
+    if (!sampleHLG && SUCCEEDED(device.As(&videoDevice)) && SUCCEEDED(context.As(&videoContext)))
     {
+        // A shader-resource-only texture cannot be a video processor input.
+        TRY_HR(device->CreateTexture2D(&desc, nullptr, &input));
         if (deep)
             hr = CreateProcessor(color, DXGI_FORMAT_R10G10B10A2_UNORM);
         if (FAILED(hr))
@@ -144,9 +148,8 @@ HRESULT D3D11Presenter::Initialize(const VideoFormat& format, ID3D11Device* deco
     }
     if (FAILED(hr))
     {
-        // No supported video processor conversion. Read both planes directly.
         processor.Reset();
-        if (video.format == DXGI_FORMAT_YUY2 || video.scan != D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE)
+        if (!canSamplePlanes)
             return hr;
 
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -347,7 +350,9 @@ HRESULT D3D11Presenter::CreateShaders(const VideoColor& color, const DitherMatri
     constants.transfer = color.PQ() ? 1 : color.HLG() ? 2 : 0;
     constants.wide = color.info.VideoPrimaries == MFVideoPrimaries_BT2020;
     constants.correctMatrix = processor && !pqConversion && (constants.wide || constants.transfer);
-    constants.peak = 1000;
+    // Until MaxCLL or mastering metadata arrives, keep the full PQ range.
+    // The HLG shader uses a 1000-nit reference display.
+    constants.peak = color.PQ() ? 10000.f : 1000.f;
     constants.bits = highPrecision ? 10.f : 8.f;
 
     D3D11_BUFFER_DESC desc = {};

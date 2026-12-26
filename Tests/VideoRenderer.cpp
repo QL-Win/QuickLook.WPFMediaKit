@@ -110,7 +110,7 @@ static void TestSideData()
     Check(allocator->Decommit());
 }
 
-static void TestLevels(bool deep, bool full)
+static void TestLevels(bool deep, bool full, UINT transfer = DXVA2_VideoTransFunc_709, UINT maxCLL = 0)
 {
     VideoFormat video;
     video.format = deep ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12;
@@ -118,6 +118,10 @@ static void TestLevels(bool deep, bool full)
     video.height = video.displayHeight = 360;
     video.source = { 0, 0, 640, 360 };
     video.flags = ColorFlags(full ? DXVA2_NominalRange_0_255 : DXVA2_NominalRange_16_235, DXVA2_VideoTransferMatrix_BT709);
+    const bool pq = transfer == MFVideoTransFunc_2084;
+    const bool hlg = transfer == MFVideoTransFunc_HLG;
+    if (pq || hlg)
+        video.flags = ColorFlags(DXVA2_NominalRange_16_235, MFVideoTransferMatrix_BT2020_10, transfer);
     D3D11Presenter presenter;
     D3D11Presenter::DitherMatrix ranks;
     for (UINT i = 0; i < ranks.size(); ++i) ranks[i] = USHORT(i);
@@ -127,13 +131,23 @@ static void TestLevels(bool deep, bool full)
     Check(allocator->GetBuffer(&sample, nullptr, nullptr, 0));
     BYTE* p;
     Check(sample->GetPointer(&p));
-    // Limited black, neutral chroma and limited white. 8-bit codes occupy
-    // the most significant byte in the equivalent P010 test image.
+    if (maxCLL)
+    {
+        ComPtr<IMediaSideData> metadata;
+        Check(sample.As(&metadata));
+        VideoSample::LightLevel level = { maxCLL, 250 };
+        Check(metadata->SetSideData(__uuidof(VideoSample::LightLevel),
+            reinterpret_cast<const BYTE*>(&level), sizeof(level)));
+    }
+    // Limited-range PQ codes for 1000, 2000, 4000 and 10000 nits.
+    const UINT highlights[] = { 723, 789, 855, 940 };
     for (UINT i = 0; i < video.width * video.height * 3 / 2; ++i)
     {
-        const BYTE code = i >= video.width * video.height ? 128 : (i % video.width < 320 ? 16 : 235);
-        if (deep) *p++ = 0;
-        *p++ = code;
+        const UINT x = i % video.width;
+        UINT code = pq ? highlights[x / 160] : (x < 320 ? 64 : 940);
+        if (i >= video.width * video.height) code = 512;
+        if (deep) *p++ = BYTE(code << 6);
+        *p++ = BYTE(code >> 2);
     }
     Check(sample->SetActualDataLength(video.Size() - 1));
     EXPECT(FAILED(presenter.Render(sample.Get())));
@@ -148,11 +162,38 @@ static void TestLevels(bool deep, bool full)
     D3DLOCKED_RECT rect;
     Check(readback->LockRect(&rect, nullptr, D3DLOCK_READONLY));
     const BYTE* row = static_cast<const BYTE*>(rect.pBits) + rect.Pitch * 120;
-    printf("%s %s: BGR (%u,%u,%u) (%u,%u,%u)\n",
-        deep ? "P010" : "NV12", full ? "full" : "limited",
+    printf("%s %s transfer=%u MaxCLL=%u: BGR (%u,%u,%u) (%u,%u,%u)\n",
+        deep ? "P010" : "NV12", full ? "full" : "limited", transfer, maxCLL,
         row[400], row[401], row[402], row[2000], row[2001], row[2002]);
     for (int channel = 0; channel < 3; ++channel)
     {
+        if (pq)
+        {
+            // Average one dither tile. Individual 8-bit samples near white
+            // can be identical even when the steps have different means.
+            auto sum = [&](int x)
+            {
+                int value = 0;
+                for (int y = 0; y < 32; ++y)
+                    for (int i = 0; i < 32; ++i)
+                        value += row[y * rect.Pitch + 4 * (x + i) + channel];
+                return value;
+            };
+            if (!channel)
+                printf("PQ means: %.2f %.2f %.2f %.2f\n", sum(80) / 1024., sum(240) / 1024.,
+                    sum(400) / 1024., sum(560) / 1024.);
+            if (maxCLL == 1000)
+                EXPECT(sum(80) >= 253 * 1024);
+            else
+            {
+                EXPECT(sum(80) < sum(240));
+                EXPECT(sum(240) < sum(400));
+                EXPECT(sum(400) < sum(560));
+            }
+            continue;
+        }
+        if (hlg)
+            EXPECT(abs(int(row[4 * 500 + channel]) - row[4 * 500 + 1]) <= 1);
         EXPECT(abs(int(row[4 * 100 + channel]) - (full ? 16 : 0)) <= 3);
         EXPECT(abs(int(row[4 * 500 + channel]) - (full ? 235 : 255)) <= 3);
     }
@@ -167,9 +208,14 @@ int main(int argc, char** argv)
     TestMetadata();
     TestSideData();
     if (argc == 2 && !strcmp(argv[1], "--gpu"))
+    {
+        TestLevels(true, false, MFVideoTransFunc_2084);
+        TestLevels(true, false, MFVideoTransFunc_2084, 1000);
+        TestLevels(true, false, MFVideoTransFunc_HLG);
         for (bool deep : {false, true})
             for (bool full : {false, true})
                 TestLevels(deep, full);
+    }
     CoUninitialize();
     puts("Video renderer checks passed");
 }
