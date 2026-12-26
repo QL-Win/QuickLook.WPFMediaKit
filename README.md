@@ -14,6 +14,14 @@ Many thanks to Jeremiah Morrill who originally created and developed this awesom
 
 The NuGet package supports WPF on .NET Framework 4.6.2, .NET 8, .NET 10, and .NET 11. To build all targets from source, use the .NET 11 SDK on Windows.
 
+## Direct3D 11 video output
+
+Set `VideoRenderer="Direct3D11"` on a `MediaUriElement` to use the windowless DirectShow renderer in the bundled presenter DLL. The default remains EVR. The player retries with EVR if D3D11 initialization, video connection or playback fails.
+
+Software decoding and native LAV D3D11 decoding share the same color processing. The renderer hands WPF a full-range 8-bit BGRA surface. It tone maps PQ and HLG to SDR and does not switch the display's HDR mode. For a custom dither pattern, set `MediaUriPlayer.VideoDitherMatrix` before opening the source. Supply a row-major 32 × 32 array of ranks from 0 through 1023.
+
+Build both native Release configurations before packing the library. The native project compiles the shaders with the Windows SDK. The regression checks in [Tests/VideoRenderer.cpp](Tests/VideoRenderer.cpp) cover metadata, sample reuse and optional GPU readback.
+
 ## Contribute
 There is still a lot to do! So, please feel free to help, if you are an advanced developer! :-)
 Answer issues, open PR, or become a maintainer. Open an issue, if you are willing to help maintaning this project.

@@ -395,7 +395,11 @@ namespace WPFMediaKit.DirectShow.Controls
         /// <param name="newState">New State</param>
         protected virtual void OnPlayerStateChanged(PlayerState oldState, PlayerState newState)
         {
-            Dispatcher.BeginInvoke((Action<PlayerState, MediaElementBase>)((a, b) => b.PlayerState = a), newState, this);
+            Dispatcher.BeginInvoke((Action)delegate
+            {
+                PlayerState = newState;
+                SetIsPlaying(newState == PlayerState.Playing);
+            });
         }
 
         /// <summary>
@@ -453,7 +457,6 @@ namespace WPFMediaKit.DirectShow.Controls
                     MediaPlayerBase.Volume = volume;
                     MediaPlayerBase.Balance = balance;
                 });
-                SetIsPlaying(true);
                 RaiseEvent(new RoutedEventArgs(MediaOpenedEvent));
             });
         }
