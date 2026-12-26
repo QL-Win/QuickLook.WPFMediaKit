@@ -196,7 +196,7 @@ namespace WPFMediaKit.MediaFoundation
 
         #endregion
 
-        private static string GetPresenterDllPath()
+        internal static string GetPresenterDllPath()
         {
             var path = System.IO.Path.GetDirectoryName(new Uri(typeof(EvrPresenter).Assembly.Location).LocalPath);
             var fileName = IntPtr.Size == 8 ? @"EvrPresenter64.dll" : @"EvrPresenter32.dll";

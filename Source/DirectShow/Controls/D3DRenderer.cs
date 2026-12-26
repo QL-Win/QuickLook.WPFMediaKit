@@ -1,6 +1,8 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -37,10 +39,9 @@ namespace WPFMediaKit.DirectShow.Controls
         private IntPtr m_pBackBuffer = IntPtr.Zero;
 
         /// <summary>
-        /// Flag to tell us if we have a new D3D
-        /// Surface available
+        /// Invalidate queued surfaces on close, seek or graph replacement.
         /// </summary>
-        private bool m_newSurfaceAvailable;
+        private int m_surfaceVersion;
 
         /// <summary>
         /// A weak reference of D3DRenderers that have been cloned
@@ -331,16 +332,6 @@ namespace WPFMediaKit.DirectShow.Controls
         /// </summary>
         private void SetBackBufferInternal(IntPtr backBuffer)
         {
-            /* Do nothing if we don't have a new surface available */
-            if (!m_newSurfaceAvailable)
-                return;
-
-            if (!D3DImage.Dispatcher.CheckAccess())
-            {
-                D3DImage.Dispatcher.BeginInvoke((Action)(() => SetBackBufferInternal(backBuffer)));
-                return;
-            }
-
             /* We have this around a try/catch just in case we
              * lose the device and our Surface is invalid. The
              * try/catch may not be needed, but testing needs
@@ -350,19 +341,19 @@ namespace WPFMediaKit.DirectShow.Controls
                 D3DImage.Lock();
                 //When front buffer is unavailable, use software render to keep rendering.
                 D3DImage.SetBackBuffer(D3DResourceType.IDirect3DSurface9, backBuffer, true);
+                m_pBackBuffer = backBuffer;
             }
             catch
-            { }
+            {
+                m_pBackBuffer = IntPtr.Zero;
+            }
             finally
             {
                 D3DImage.Unlock();
             }
 
             SetNaturalWidthHeight();
-
-            /* Clear our flag, so this won't be ran again
-             * until a new surface is sent */
-            m_newSurfaceAvailable = false;
+            SetBackBufferForClones();
         }
 
         private void SetNaturalWidthHeight()
@@ -492,36 +483,30 @@ namespace WPFMediaKit.DirectShow.Controls
 
 
         /// <summary>
-        /// Configures D3DImage with a new surface.  The back buffer is
-        /// not set until we actually receive a frame, this way we
-        /// can avoid a black flicker between media changes
+        /// Attach a presented surface on the WPF thread. The native callback
+        /// only guarantees a valid pointer until the callback returns.
         /// </summary>
         /// <param name="backBuffer">The unmanaged pointer to the Direct3D Surface</param>
         protected void SetBackBuffer(IntPtr backBuffer)
         {
-            /* We only do this if target rendering is enabled because we must use an Invoke
-             * instead of a BeginInvoke to keep the Surfaces in sync and Invoke could be dangerous
-             * in other situations */
-            if(RenderOnCompositionTargetRendering)
+            int version = Interlocked.Increment(ref m_surfaceVersion);
+            if (D3DImage.Dispatcher.CheckAccess())
             {
-                if (!D3DImage.Dispatcher.CheckAccess())
-                {
-                    D3DImage.Dispatcher.Invoke((Action)(() => SetBackBuffer(backBuffer)), DispatcherPriority.Render);
-                    return;
-                }
+                SetBackBufferInternal(backBuffer);
+                return;
             }
 
-            /* Flag a new surface */
-            m_newSurfaceAvailable = true;
-            m_pBackBuffer = backBuffer;
-
-            /* Make a special case for target rendering */
-            if (RenderOnCompositionTargetRendering || m_pBackBuffer == IntPtr.Zero)
+            if (backBuffer != IntPtr.Zero)
+                Marshal.AddRef(backBuffer);
+            var pending = D3DImage.Dispatcher.InvokeAsync(() =>
             {
-                SetBackBufferInternal(m_pBackBuffer);
-            }
-
-            SetBackBufferForClones();
+                if (version == Volatile.Read(ref m_surfaceVersion))
+                    SetBackBufferInternal(backBuffer);
+            });
+            // A dispatcher shutting down can cancel the operation without running it.
+            if (backBuffer != IntPtr.Zero)
+                pending.Task.ContinueWith(_ => Marshal.Release(backBuffer), CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
 
         protected void InvalidateVideoImage()
@@ -543,10 +528,6 @@ namespace WPFMediaKit.DirectShow.Controls
                 D3DImage.Dispatcher.BeginInvoke((Action)(() => InternalInvalidateVideoImage()));
                 return;
             }
-
-            /* If there is a new Surface to set,
-             * this method will do the trick */
-            SetBackBufferInternal(m_pBackBuffer);
 
             // may save a few AddDirtyRect calls when the rendering thread is too busy
             // or RenderOnCompositionTargetRendering is set but the video is not playing

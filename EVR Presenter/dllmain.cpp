@@ -65,10 +65,13 @@ struct CLASS_OBJECT_INIT
     PFNCREATEINSTANCE pfnCreate;
 };
 
+HRESULT D3D11Renderer_CreateInstance(REFIID iid, void** result);
+
 // Classes supported by this module:
 const CLASS_OBJECT_INIT c_rgClassObjectInit[] =
 {
     { &CLSID_CustomEVRPresenter, EvrPresenter_CreateInstance },
+    { &CLSID_D3D11Renderer, D3D11Renderer_CreateInstance },
 };
 
 class CClassFactory : public IClassFactory

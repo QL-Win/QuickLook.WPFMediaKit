@@ -4,6 +4,24 @@ All notable changes to QuickLook.WPFMediaKit are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [3.0.3-preview.2121.5] - 2026-12-26
+
+### Fixed
+
+- Preserve PQ highlight detail above 1000 nits when peak luminance metadata is missing
+- Avoid a green tint on neutral HLG pixels by sampling progressive 4:2:0 video directly in the shader
+
+## [3.0.3-preview.2121.4] - 2026-12-26
+
+### Added
+
+- A windowless Direct3D 11 renderer for decoded video, with native LAV texture input, color range and matrix selection, high precision processing, HDR-to-SDR tone mapping and EVR fallback
+
+### Fixed
+
+- Keep the displayed position and playback state in sync when changing the decoder while paused
+- Retain a new video surface until WPF attaches it or cancels the pending update
+
 ## [3.0.2] - 2026-12-20
 
 ### Added
