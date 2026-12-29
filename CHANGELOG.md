@@ -4,6 +4,12 @@ All notable changes to QuickLook.WPFMediaKit are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [3.0.3-preview.2121.6] - 2026-12-29
+
+### Fixed
+
+- Restore Dolby Vision Profile 5 colors in progressive P010 previews by applying LAV's per-frame reshaping curves and color matrices before HDR-to-SDR tone mapping
+
 ## [3.0.3-preview.2121.5] - 2026-12-26
 
 ### Fixed

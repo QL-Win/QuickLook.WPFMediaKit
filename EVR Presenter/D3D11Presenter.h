@@ -49,10 +49,19 @@ public:
 
 private:
     template<class T> using Ptr = Microsoft::WRL::ComPtr<T>;
+    struct RenderPath
+    {
+        Ptr<ID3D11Texture2D> input;
+        Ptr<ID3D11ShaderResourceView> picture, chroma;
+        Ptr<ID3D11PixelShader> pixel;
+        Ptr<ID3D11Buffer> parameters;
+    };
     HRESULT CreateSurface();
     HRESULT CreateProcessor(const VideoColor& color, DXGI_FORMAT output);
+    HRESULT CreatePlanes(RenderPath& path);
     HRESULT CreateShaders(const VideoColor& color, const DitherMatrix& ranks);
-    HRESULT Upload(IMediaSample* sample, ID3D11VideoProcessorInputView*& view);
+    HRESULT Upload(IMediaSample* sample, ID3D11Texture2D* destination, ID3D11VideoProcessorInputView*& view);
+    HRESULT PrepareDolbyVision(IMediaSample* sample);
     void UpdatePeak(IMediaSample* sample);
 
     VideoFormat video;
@@ -64,7 +73,6 @@ private:
     Ptr<ID3D11VideoContext> videoContext;
     Ptr<ID3D11VideoProcessorEnumerator> capabilities;
     Ptr<ID3D11VideoProcessor> processor;
-    Ptr<ID3D11Texture2D> input;
     Ptr<ID3D11Texture2D> upload;
     Ptr<ID3D11Texture2D> decoderTexture;
     std::vector<Ptr<ID3D11VideoProcessorInputView>> decoderViews;
@@ -74,11 +82,10 @@ private:
     Ptr<IDirect3DTexture9> texture9;
     Ptr<IDirect3DSurface9> surface;
 
-    Ptr<ID3D11ShaderResourceView> picture, chroma, dither;
+    RenderPath standard, dv;
+    Ptr<ID3D11ShaderResourceView> dither;
     Ptr<ID3D11RenderTargetView> target;
     Ptr<ID3D11VertexShader> vertex;
-    Ptr<ID3D11PixelShader> pixel;
-    Ptr<ID3D11Buffer> parameters;
     Ptr<ID3D11SamplerState> sampler;
     bool pqConversion = false;
     bool highPrecision = false;

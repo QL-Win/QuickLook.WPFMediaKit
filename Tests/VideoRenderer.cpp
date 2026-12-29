@@ -9,6 +9,7 @@
 #include "../EVR Presenter/EVRPresenter.h"
 #include "../EVR Presenter/D3D11Presenter.h"
 #include "../EVR Presenter/VideoSample.h"
+#include "../EVR Presenter/DolbyVision.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -106,6 +107,17 @@ static void TestSideData()
         value.maxCLL = 0;
         Check(metadata->GetSideData(id, &bytes, &size));
         EXPECT(size == sizeof(value) && reinterpret_cast<const VideoSample::LightLevel*>(bytes)->maxCLL == 1600);
+
+        const GUID dv = __uuidof(VideoSample::DolbyVision);
+        EXPECT(FAILED(metadata->GetSideData(dv, &bytes, &size)));
+        VideoSample::DolbyVision data = {};
+        const auto raw = reinterpret_cast<const BYTE*>(&data);
+        EXPECT(FAILED(metadata->SetSideData(dv, raw, sizeof(data) - 1)));
+        data.maxPQ = 3079;
+        Check(metadata->SetSideData(dv, raw, sizeof(data)));
+        data.maxPQ = 0;
+        Check(metadata->GetSideData(dv, &bytes, &size));
+        EXPECT(size == sizeof(data) && reinterpret_cast<const VideoSample::DolbyVision*>(bytes)->maxPQ == 3079);
     }
     Check(allocator->Decommit());
 }
@@ -202,16 +214,157 @@ static void TestLevels(bool deep, bool full, UINT transfer = DXVA2_VideoTransFun
     Check(allocator->Decommit());
 }
 
+static VideoSample::DolbyVision Profile5()
+{
+    VideoSample::DolbyVision data = {};
+    data.rpuType = 2;
+    data.rpuFormat = 18;
+    data.fullRange = data.disableResidual = 1;
+    data.baseDepth = 10;
+    data.log2Denom = 23;
+    data.colorSpace = 2;
+    data.offset[1] = data.offset[2] = 0.5;
+    const int matrix[3][3] = {{8192, 799, 1681}, {8192, -933, 1091}, {8192, 267, -5545}};
+    for (int i = 0; i < 3; ++i)
+    {
+        auto& curve = data.curves[i];
+        curve.count = 2;
+        curve.pivots[1] = 1023;
+        curve.polyOrder[0] = 1;
+        curve.polynomial[0][1] = 1 << data.log2Denom;
+        for (int j = 0; j < 3; ++j)
+        {
+            data.yccToRgb[i][j] = matrix[i][j] / 8192.;
+            data.rgbToLms[i][j] = (i == j ? 17081 : -349) / 16384.;
+        }
+    }
+    return data;
+}
+
+static void TestDolbyVisionMetadata()
+{
+    auto data = Profile5();
+    DolbyVisionParameters params;
+    EXPECT(params.Set(data) && params.peakNits == 10000);
+    data.maxPQ = 3079;
+    EXPECT(params.Set(data) && abs(params.peakNits - 1000) < 2);
+    data.extensions[2].level = 6;
+    data.extensions[2].level6 = { 4000, 1, 1600, 400 };
+    EXPECT(params.Set(data) && params.peakNits == 1600);
+    data.fullRange = 0;
+    EXPECT(!params.Set(data));
+    data.fullRange = 1;
+    data.log2Denom = 255;
+    EXPECT(!params.Set(data));
+    data.log2Denom = 23;
+    auto& curve = data.curves[2];
+    curve.count = 1;
+    EXPECT(!params.Set(data));
+    curve.count = 2;
+    curve.pivots[1] = 0;
+    EXPECT(!params.Set(data));
+    curve.pivots[1] = 1023;
+    curve.method[0] = 1;
+    curve.mmrOrder[0] = 4;
+    EXPECT(!params.Set(data));
+    curve.mmrOrder[0] = 3;
+    curve.mmr[0][2][6] = -(1 << 22);
+    EXPECT(params.Set(data) && params.curves[2].terms[0][2][1][2] == -0.5f);
+    curve.method[0] = 0;
+    EXPECT(params.Set(data) && params.curves[2].coefficients[0][3] == 0);
+}
+
+static void TestDolbyVision()
+{
+    VideoFormat video;
+    video.format = DXGI_FORMAT_P010;
+    video.width = video.displayWidth = 640;
+    video.height = video.displayHeight = 360;
+    video.source = { 0, 0, 640, 360 };
+    video.flags = ColorFlags(DXVA2_NominalRange_0_255, 0);
+    D3D11Presenter presenter;
+    Check(presenter.Initialize(video, nullptr, nullptr, {}));
+    auto allocator = MakeAllocator(video.Size());
+    ComPtr<IMediaSample> sample;
+    Check(allocator->GetBuffer(&sample, nullptr, nullptr, 0));
+    BYTE* bytes;
+    Check(sample->GetPointer(&bytes));
+    // 100-nit BT.2020 red, green, blue and white encoded as full-range IPT-PQ.
+    const UINT bars[][3] = {{346,826,796}, {429,271,758}, {322,331,220}, {520,511,512}};
+    auto words = reinterpret_cast<USHORT*>(bytes);
+    for (UINT i = 0; i < video.Size() / 2; ++i)
+    {
+        UINT channel = i < video.width * video.height ? 0 : 1 + i % 2;
+        words[i] = USHORT(bars[i % video.width / 160][channel] << 6);
+    }
+    Check(sample->SetActualDataLength(video.Size()));
+    ComPtr<IDirect3DDevice9> device;
+    ComPtr<IDirect3DSurface9> readback;
+    Check(presenter.Surface()->GetDevice(&device));
+    Check(device->CreateOffscreenPlainSurface(640, 360, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &readback, nullptr));
+    auto render = [&]()
+    {
+        Check(presenter.Render(sample.Get()));
+        Check(device->GetRenderTargetData(presenter.Surface(), readback.Get()));
+        D3DLOCKED_RECT rect;
+        Check(readback->LockRect(&rect, nullptr, D3DLOCK_READONLY));
+        std::array<BYTE, 12> rgb;
+        for (int i = 0; i < 12; ++i)
+            rgb[i] = static_cast<BYTE*>(rect.pBits)[(80 + i / 3 * 160) * 4 + 2 - i % 3];
+        Check(readback->UnlockRect());
+        return rgb;
+    };
+    const auto ordinary = render();
+    ComPtr<IMediaSideData> metadata;
+    Check(sample.As(&metadata));
+    auto data = Profile5();
+    auto withMetadata = [&]()
+    {
+        Check(metadata->SetSideData(__uuidof(VideoSample::DolbyVision),
+            reinterpret_cast<const BYTE*>(&data), sizeof(data)));
+        return render();
+    };
+    const auto rgb = withMetadata();
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            EXPECT(i == j ? rgb[3 * i + j] > 150 : rgb[3 * i + j] < 70);
+    EXPECT(rgb[9] > 150 && abs(rgb[9] - rgb[10]) <= 3 && abs(rgb[9] - rgb[11]) <= 3);
+
+    // Chroma reconstruction uses the original channels, even after luma reshaping.
+    auto& y = data.curves[0];
+    y.count = 3;
+    y.pivots[1] = 400;
+    y.pivots[2] = 1023;
+    y.polyOrder[1] = 2;
+    y.polynomial[1][2] = 1 << data.log2Denom;
+    auto& u = data.curves[1];
+    u.method[0] = 1;
+    u.mmrOrder[0] = 1;
+    u.mmr[0][0][1] = 1 << data.log2Denom;
+    const auto reshaped = withMetadata();
+    EXPECT(reshaped[0] == rgb[0] && reshaped[8] == rgb[8] && reshaped[9] < rgb[9] - 60);
+    data.profile = 1; // HDR-compatible base layers retain normal processing.
+    EXPECT(withMetadata() == ordinary);
+    data.profile = 0;
+    y.count = 10;
+    EXPECT(withMetadata() == ordinary);
+    metadata.Reset();
+    sample.Reset();
+    Check(allocator->Decommit());
+}
+
 int main(int argc, char** argv)
 {
     Check(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
     TestMetadata();
+    TestDolbyVisionMetadata();
     TestSideData();
     if (argc == 2 && !strcmp(argv[1], "--gpu"))
     {
         TestLevels(true, false, MFVideoTransFunc_2084);
         TestLevels(true, false, MFVideoTransFunc_2084, 1000);
         TestLevels(true, false, MFVideoTransFunc_HLG);
+        TestDolbyVision();
         for (bool deep : {false, true})
             for (bool full : {false, true})
                 TestLevels(deep, full);

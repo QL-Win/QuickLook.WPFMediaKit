@@ -1,6 +1,7 @@
 #pragma once
 
 #include <wrl/implements.h>
+#include <memory>
 
 // LAV's IMediaSideData ABI. A standard DirectShow memory sample does not
 // expose this interface, so LAV would silently omit HDR metadata on CPU frames.
@@ -25,6 +26,48 @@ namespace VideoSample
         double chromaticity[8], maximum, minimum;
     };
 
+    // Packed MediaSideDataDOVIMetadataV2 from LAV's IMediaSideData.h.
+    // Keep the wire layout separate from the shader's float4 packing.
+#pragma pack(push, 1)
+    struct __declspec(uuid("F1949F1C-7474-4F0F-B110-FB734C08851D")) DolbyVision
+    {
+        BYTE rpuType;
+        USHORT rpuFormat;
+        BYTE profile, level, chromaFilter, coefficientType, log2Denom, normalized;
+        BYTE fullRange, baseDepth, enhancementDepth, vdrDepth, spatialFilter, enhancementFilter, disableResidual;
+        BYTE mappingId, mappingColorSpace, mappingChromaFormat;
+        struct Curve
+        {
+            BYTE count;
+            USHORT pivots[9];
+            BYTE method[8], polyOrder[8];
+            INT64 polynomial[8][3];
+            BYTE mmrOrder[8];
+            INT64 constant[8], mmr[8][3][7];
+        } curves[3];
+        BYTE nlqMethod;
+        UINT partitionsX, partitionsY;
+        struct { USHORT offset; UINT64 maximum, slope, threshold; } nlq[3];
+
+        BYTE metadataId, sceneRefresh;
+        double yccToRgb[3][3], offset[3], rgbToLms[3][3];
+        USHORT eotf, eotfParam0, eotfParam1;
+        UINT eotfParam2;
+        BYTE signalDepth, colorSpace, chromaFormat, signalRange;
+        USHORT minPQ, maxPQ, diagonal;
+        struct
+        {
+            BYTE level;
+            union
+            {
+                struct { USHORT maximum, minimum, maxCLL, maxFALL; } level6;
+                BYTE reserved[128];
+            };
+        } extensions[32];
+    };
+#pragma pack(pop)
+    static_assert(sizeof(DolbyVision) == 9353 && offsetof(DolbyVision, extensions) == 5225, "LAV DOVI ABI");
+
     // The wrapped sample retains its original storage, timestamps and flags.
     // The metadata belongs only to this delivery, never to a recycled buffer.
     class Sample final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,
@@ -33,6 +76,7 @@ namespace VideoSample
         ComPtr<IMediaSample2> sample;
         LightLevel light = {};
         MasteringDisplay mastering = {};
+        std::unique_ptr<DolbyVision> dolby;
         bool hasLight = false, hasMastering = false;
 
     public:
@@ -51,6 +95,12 @@ namespace VideoSample
                 memcpy(&mastering, data, size);
                 hasMastering = true;
             }
+            else if (id == __uuidof(DolbyVision) && size >= sizeof(DolbyVision))
+            {
+                if (!dolby) dolby.reset(new (std::nothrow) DolbyVision);
+                if (!dolby) return E_OUTOFMEMORY;
+                memcpy(dolby.get(), data, sizeof(DolbyVision));
+            }
             else return E_INVALIDARG;
             return S_OK;
         }
@@ -67,6 +117,11 @@ namespace VideoSample
             {
                 *data = reinterpret_cast<const BYTE*>(&mastering);
                 *size = sizeof(mastering);
+            }
+            else if (id == __uuidof(DolbyVision) && dolby)
+            {
+                *data = reinterpret_cast<const BYTE*>(dolby.get());
+                *size = sizeof(DolbyVision);
             }
             else return E_INVALIDARG;
             return S_OK;

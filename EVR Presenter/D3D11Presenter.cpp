@@ -3,8 +3,10 @@
 #include "EVRPresenter.h"
 #include "D3D11Presenter.h"
 #include "VideoSample.h"
+#include "DolbyVision.h"
 #include "VideoVertex.inc"
 #include "VideoPixel.inc"
+#include "DolbyVision.inc"
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -126,8 +128,8 @@ HRESULT D3D11Presenter::Initialize(const VideoFormat& format, ID3D11Device* deco
     {
         // Native RGB already has display levels. Avoid a round trip through YUV.
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        TRY_HR(device->CreateTexture2D(&desc, nullptr, &input));
-        TRY_HR(device->CreateShaderResourceView(input.Get(), nullptr, &picture));
+        TRY_HR(device->CreateTexture2D(&desc, nullptr, &standard.input));
+        TRY_HR(device->CreateShaderResourceView(standard.input.Get(), nullptr, &standard.picture));
         return CreateShaders(color, ranks);
     }
 
@@ -140,7 +142,7 @@ HRESULT D3D11Presenter::Initialize(const VideoFormat& format, ID3D11Device* deco
     if (!sampleHLG && SUCCEEDED(device.As(&videoDevice)) && SUCCEEDED(context.As(&videoContext)))
     {
         // A shader-resource-only texture cannot be a video processor input.
-        TRY_HR(device->CreateTexture2D(&desc, nullptr, &input));
+        TRY_HR(device->CreateTexture2D(&desc, nullptr, &standard.input));
         if (deep)
             hr = CreateProcessor(color, DXGI_FORMAT_R10G10B10A2_UNORM);
         if (FAILED(hr))
@@ -152,19 +154,31 @@ HRESULT D3D11Presenter::Initialize(const VideoFormat& format, ID3D11Device* deco
         if (!canSamplePlanes)
             return hr;
 
-        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        TRY_HR(device->CreateTexture2D(&desc, nullptr, input.ReleaseAndGetAddressOf()));
-        D3D11_SHADER_RESOURCE_VIEW_DESC plane = {};
-        plane.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-        plane.Texture2D.MipLevels = 1;
-        plane.Format = deep ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM;
-        TRY_HR(device->CreateShaderResourceView(input.Get(), &plane, &picture));
-        plane.Format = deep ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_R8G8_UNORM;
-        TRY_HR(device->CreateShaderResourceView(input.Get(), &plane, &chroma));
+        TRY_HR(CreatePlanes(standard));
         highPrecision = deep;
     }
 
-    return picture ? CreateShaders(color, ranks) : S_OK;
+    // Dolby Vision is signalled on individual samples, after format negotiation.
+    return (standard.picture || video.format == DXGI_FORMAT_P010) ? CreateShaders(color, ranks) : S_OK;
+}
+
+HRESULT D3D11Presenter::CreatePlanes(RenderPath& path)
+{
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = video.width;
+    desc.Height = video.height;
+    desc.Format = video.format;
+    desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    TRY_HR(device->CreateTexture2D(&desc, nullptr, path.input.ReleaseAndGetAddressOf()));
+    D3D11_SHADER_RESOURCE_VIEW_DESC plane = {};
+    plane.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    plane.Texture2D.MipLevels = 1;
+    const bool deep = video.format != DXGI_FORMAT_NV12;
+    plane.Format = deep ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM;
+    TRY_HR(device->CreateShaderResourceView(path.input.Get(), &plane, path.picture.ReleaseAndGetAddressOf()));
+    plane.Format = deep ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_R8G8_UNORM;
+    return device->CreateShaderResourceView(path.input.Get(), &plane, path.chroma.ReleaseAndGetAddressOf());
 }
 
 HRESULT D3D11Presenter::CreateSurface()
@@ -274,12 +288,12 @@ HRESULT D3D11Presenter::CreateProcessor(const VideoColor& color, DXGI_FORMAT out
 
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC in = {};
     in.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
-    TRY_HR(videoDevice->CreateVideoProcessorInputView(input.Get(), capabilities.Get(), &in,
+    TRY_HR(videoDevice->CreateVideoProcessorInputView(standard.input.Get(), capabilities.Get(), &in,
         inputView.ReleaseAndGetAddressOf()));
 
     highPrecision = output == DXGI_FORMAT_R10G10B10A2_UNORM;
     Ptr<ID3D11Texture2D> result = shared;
-    picture.Reset();
+    standard.picture.Reset();
     if (highPrecision || color.PQ() || color.HLG() || color.info.VideoPrimaries == MFVideoPrimaries_BT2020)
     {
         D3D11_TEXTURE2D_DESC texture = {};
@@ -289,7 +303,7 @@ HRESULT D3D11Presenter::CreateProcessor(const VideoColor& color, DXGI_FORMAT out
         texture.Format = output;
         texture.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         TRY_HR(device->CreateTexture2D(&texture, nullptr, result.ReleaseAndGetAddressOf()));
-        TRY_HR(device->CreateShaderResourceView(result.Get(), nullptr, &picture));
+        TRY_HR(device->CreateShaderResourceView(result.Get(), nullptr, &standard.picture));
     }
 
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC out = {};
@@ -301,9 +315,9 @@ HRESULT D3D11Presenter::CreateShaders(const VideoColor& color, const DitherMatri
 {
     TRY_HR(device->CreateRenderTargetView(shared.Get(), nullptr, &target));
     TRY_HR(device->CreateVertexShader(g_videoVertex, sizeof(g_videoVertex), nullptr, &vertex));
-    TRY_HR(device->CreatePixelShader(g_videoPixel, sizeof(g_videoPixel), nullptr, &pixel));
+    TRY_HR(device->CreatePixelShader(g_videoPixel, sizeof(g_videoPixel), nullptr, &standard.pixel));
 
-    if (highPrecision)
+    if (highPrecision || video.format == DXGI_FORMAT_P010)
     {
         D3D11_TEXTURE2D_DESC tile = {};
         tile.Width = tile.Height = 32;
@@ -359,7 +373,7 @@ HRESULT D3D11Presenter::CreateShaders(const VideoColor& color, const DitherMatri
     desc.ByteWidth = sizeof(constants);
     desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     D3D11_SUBRESOURCE_DATA data = { &constants };
-    return device->CreateBuffer(&desc, &data, &parameters);
+    return device->CreateBuffer(&desc, &data, &standard.parameters);
 }
 
 void D3D11Presenter::UpdatePeak(IMediaSample* sample)
@@ -386,14 +400,54 @@ void D3D11Presenter::UpdatePeak(IMediaSample* sample)
         if (constants.peak != bounded)
         {
             constants.peak = bounded;
-            context->UpdateSubresource(parameters.Get(), 0, nullptr, &constants, 0, 0);
+            context->UpdateSubresource(standard.parameters.Get(), 0, nullptr, &constants, 0, 0);
         }
     }
 }
 
-HRESULT D3D11Presenter::Upload(IMediaSample* sample, ID3D11VideoProcessorInputView*& view)
+HRESULT D3D11Presenter::PrepareDolbyVision(IMediaSample* sample)
 {
-    view = inputView.Get();
+    Ptr<IMediaSideData> metadata;
+    const BYTE* bytes = nullptr;
+    size_t size = 0;
+    if (FAILED(sample->QueryInterface(IID_PPV_ARGS(&metadata))) ||
+        FAILED(metadata->GetSideData(__uuidof(VideoSample::DolbyVision), &bytes, &size)) ||
+        !bytes || size < sizeof(VideoSample::DolbyVision))
+        return S_FALSE;
+
+    DolbyVisionParameters data;
+    if (!data.Set(*reinterpret_cast<const VideoSample::DolbyVision*>(bytes)))
+        return S_FALSE;
+    data.scale[0] = float(video.source.right - video.source.left) / video.width;
+    data.scale[1] = float(video.source.bottom - video.source.top) / video.height;
+    data.origin[0] = float(video.source.left) / video.width;
+    data.origin[1] = float(video.source.top) / video.height;
+
+    // A processor blit interprets IPT as YCbCr and clips the result. Keep the
+    // original planes for this sample without changing the normal video path.
+    if (!dv.parameters)
+    {
+        if (processor)
+            TRY_HR(CreatePlanes(dv));
+        else
+        {
+            dv.input = standard.input;
+            dv.picture = standard.picture;
+            dv.chroma = standard.chroma;
+        }
+        TRY_HR(device->CreatePixelShader(g_dolbyVision, sizeof(g_dolbyVision), nullptr, dv.pixel.ReleaseAndGetAddressOf()));
+        D3D11_BUFFER_DESC desc = {};
+        desc.ByteWidth = sizeof(data);
+        desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        TRY_HR(device->CreateBuffer(&desc, nullptr, &dv.parameters));
+    }
+    context->UpdateSubresource(dv.parameters.Get(), 0, nullptr, &data, 0, 0);
+    return S_OK;
+}
+
+HRESULT D3D11Presenter::Upload(IMediaSample* sample, ID3D11Texture2D* destination,
+    ID3D11VideoProcessorInputView*& view)
+{
     Ptr<IMediaSampleD3D11> native;
     if (SUCCEEDED(sample->QueryInterface(IID_PPV_ARGS(&native))))
     {
@@ -408,7 +462,7 @@ HRESULT D3D11Presenter::Upload(IMediaSample* sample, ID3D11VideoProcessorInputVi
 
         // LAV owns an array of decoder surfaces. Keep the sample alive until
         // the blit has been submitted, caching one input view per array slice.
-        if (processor)
+        if (view)
         {
             if (decoderTexture.Get() != decoded.Get())
             {
@@ -430,7 +484,7 @@ HRESULT D3D11Presenter::Upload(IMediaSample* sample, ID3D11VideoProcessorInputVi
 
         // The planar shader path only samples the visible part of the array.
         D3D11_BOX region = { 0, 0, 0, video.width, video.height, 1 };
-        context->CopySubresourceRegion(input.Get(), 0, 0, 0, 0, decoded.Get(),
+        context->CopySubresourceRegion(destination, 0, 0, 0, 0, decoded.Get(),
             D3D11CalcSubresource(0, slice, desc.MipLevels), &region);
         return S_OK;
     }
@@ -444,7 +498,7 @@ HRESULT D3D11Presenter::Upload(IMediaSample* sample, ID3D11VideoProcessorInputVi
     if (!upload)
     {
         D3D11_TEXTURE2D_DESC desc;
-        input->GetDesc(&desc);
+        destination->GetDesc(&desc);
         desc.Usage = D3D11_USAGE_DYNAMIC;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -460,15 +514,23 @@ HRESULT D3D11Presenter::Upload(IMediaSample* sample, ID3D11VideoProcessorInputVi
         for (UINT y = 0; y < rows; ++y)
             memcpy(static_cast<BYTE*>(mapped.pData) + y * mapped.RowPitch, bytes + y * pitch, pitch);
     context->Unmap(upload.Get(), 0);
-    context->CopyResource(input.Get(), upload.Get());
+    context->CopyResource(destination, upload.Get());
     return S_OK;
 }
 
 HRESULT D3D11Presenter::Render(IMediaSample* sample)
 {
-    ID3D11VideoProcessorInputView* view;
-    TRY_HR(Upload(sample, view));
-    if (processor)
+    bool dolby = false;
+    if (video.format == DXGI_FORMAT_P010 && video.scan == D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE)
+    {
+        const HRESULT hr = PrepareDolbyVision(sample);
+        if (FAILED(hr)) return hr;
+        dolby = hr == S_OK;
+    }
+    auto view = processor && !dolby ? inputView.Get() : nullptr;
+    const auto& path = dolby ? dv : standard;
+    TRY_HR(Upload(sample, path.input.Get(), view));
+    if (view)
     {
         D3D11_VIDEO_PROCESSOR_STREAM stream = {};
         stream.Enable = TRUE;
@@ -477,19 +539,19 @@ HRESULT D3D11Presenter::Render(IMediaSample* sample)
         TRY_HR(videoContext->VideoProcessorBlt(processor.Get(), outputView.Get(), frame, 1, &stream));
         ++frame;
     }
-    if (pixel)
+    if (path.picture)
     {
-        if (constants.transfer)
+        if (!dolby && constants.transfer)
             UpdatePeak(sample);
         D3D11_VIEWPORT viewport = { 0, 0, float(video.displayWidth), float(video.displayHeight), 0, 1 };
         context->RSSetViewports(1, &viewport);
         context->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);
         context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         context->VSSetShader(vertex.Get(), nullptr, 0);
-        context->PSSetShader(pixel.Get(), nullptr, 0);
-        context->PSSetConstantBuffers(0, 1, parameters.GetAddressOf());
+        context->PSSetShader(path.pixel.Get(), nullptr, 0);
+        context->PSSetConstantBuffers(0, 1, path.parameters.GetAddressOf());
         context->PSSetSamplers(0, 1, sampler.GetAddressOf());
-        ID3D11ShaderResourceView* views[] = { picture.Get(), chroma.Get(), dither.Get() };
+        ID3D11ShaderResourceView* views[] = { path.picture.Get(), path.chroma.Get(), dither.Get() };
         context->PSSetShaderResources(0, ARRAYSIZE(views), views);
         context->Draw(3, 0);
         views[0] = views[1] = views[2] = nullptr;
