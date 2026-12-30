@@ -3,6 +3,7 @@ using DirectShowLib;
 using System;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
+using WPFMediaKit.MediaFoundation;
 #endregion
 
 namespace WPFMediaKit.DirectShow.MediaPlayers
@@ -59,6 +60,7 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
         /// of it later.
         /// </summary>
         private IGraphBuilder m_graph;
+        private bool m_usingD3D11;
 
         public IGraphBuilder Graph
         {
@@ -143,8 +145,7 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
         /// </summary>
         public void StepFrame(int framecount)
         {
-            int i = frameStep.CanStep(0, null);
-            if (i == 0)
+            if (frameStep?.CanStep(0, null) == 0)
             {
                 this.Play();
                 frameStep.Step(framecount, null);
@@ -211,6 +212,21 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
         /// <param name="lparam2">The second event parameter sent by the graph</param>
         protected override void OnMediaEvent(EventCode code, IntPtr lparam1, IntPtr lparam2)
         {
+            if (code == EventCode.ErrorAbort && m_usingD3D11)
+            {
+                // Finish draining the event on the current graph before replacing it.
+                var graph = m_graph;
+                Dispatcher.BeginInvoke((Action)delegate
+                {
+                    if (m_graph == graph && m_usingD3D11)
+                    {
+                        log.Warn("D3D11 playback failed (0x{0:X8}), retrying with EVR.", lparam1.ToInt64());
+                        ReopenSource(VideoRendererType.EnhancedVideoRenderer);
+                    }
+                });
+                return;
+            }
+
             if (Loop)
             {
                 switch (code)
@@ -318,6 +334,12 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
         public bool EnableLAVHardwareAcceleration { get; set; }
 
         /// <summary>
+        /// Request full-range RGB32 from LAV when hardware acceleration and global
+        /// configuration are disabled. Set before opening the source.
+        /// </summary>
+        public bool UseSoftwareRgb32 { get; set; }
+
+        /// <summary>
         /// When true, the player will use a global/shared LAV configuration
         /// and will not apply per-graph runtime/configuration changes such
         /// as calling SetRuntimeConfig or setting HW accel options.
@@ -337,6 +359,11 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
         [HandleProcessCorruptedStateExceptions]
         protected virtual void OpenSource()
         {
+            OpenSource(VideoRenderer);
+        }
+
+        private void OpenSource(VideoRendererType rendererType)
+        {
 
             /* Make sure we clean up any remaining mess */
             FreeResources();
@@ -350,6 +377,8 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
             {
                 //lets get over with it right here
                 HasVideo = DoesItHaveVideo(FileSource);
+                if (!HasVideo && rendererType == VideoRendererType.Direct3D11)
+                    rendererType = VideoRendererType.EnhancedVideoRenderer;
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
                
@@ -398,7 +427,7 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
                 DirectShowUtil.AddFilterToGraph(m_graph, Splitter, LAVFilterDirectory, Guid.Empty);
 
                 IBaseFilter videoDecoderFilter = DirectShowUtil.AddFilterToGraph(m_graph, VideoDecoder, LAVFilterDirectory, Guid.Empty);
-                ConfigureLAVVideoHardwareAcceleration(videoDecoderFilter);
+                ConfigureLAVVideo(videoDecoderFilter, rendererType);
 
                 try
                 {
@@ -421,7 +450,7 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
                     log.Error(ex, "Cannot add audio render: {0}", AudioRenderer);
                 }
 
-                IBaseFilter renderer = CreateVideoRenderer(VideoRenderer, m_graph, 2);
+                IBaseFilter renderer = CreateVideoRenderer(rendererType, m_graph, 2);
 
                 /* We will want to enum all the pins on the source filter */
                 IEnumPins pinEnum;
@@ -435,7 +464,7 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
                 /* Counter for how many pins successfully rendered */
                 int pinsRendered = 0;
 
-                if (VideoRenderer == VideoRendererType.VideoMixingRenderer9)
+                if (rendererType == VideoRendererType.VideoMixingRenderer9)
                 {
                     var mixer = renderer as IVMRMixerControl9;
 
@@ -467,6 +496,10 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
                 if (pinsRendered == 0)
                     throw new WPFMediaKitException("Could not render any streams from the source Uri");
 
+                // RenderEx may succeed for audio alone even if the GPU rejected the video.
+                if (rendererType == VideoRendererType.Direct3D11 && !D3D11Renderer.IsConnected(renderer))
+                    throw new WPFMediaKitException("Could not connect the D3D11 video input.");
+
 #if DEBUG
                 /* Adds the GB to the ROT so we can view
                  * it in graphedit */
@@ -476,9 +509,16 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
                 SetupFilterGraph(m_graph);
 
                 GetFrameStepInterface();
+                m_usingD3D11 = rendererType == VideoRendererType.Direct3D11;
             }
             catch (Exception ex)
             {
+                if (rendererType == VideoRendererType.Direct3D11)
+                {
+                    log.Warn("D3D11 video renderer unavailable, retrying with EVR: {0}", ex.Message);
+                    OpenSource(VideoRendererType.EnhancedVideoRenderer);
+                    return;
+                }
                 /* This exection will happen usually if the media does
                  * not exist or could not open due to not having the
                  * proper filters installed */
@@ -613,7 +653,8 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
                     log.Error(ex, "Cannot add audio render: {0}", AudioRenderer);
                 }
 
-                IBaseFilter renderer = CreateVideoRenderer(VideoRenderer, m_graph, 2);
+                IBaseFilter renderer = CreateVideoRenderer(VideoRenderer == VideoRendererType.Direct3D11
+                    ? VideoRendererType.EnhancedVideoRenderer : VideoRenderer, m_graph, 2);
 
                 var filterGraph = m_graph as IFilterGraph2;
 
@@ -754,7 +795,22 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
             DirectShowUtil.AddFilterToGraph(m_graph, audioDecoder, LAVFilterDirectory, Guid.Empty);
         }
 
-        private void ConfigureLAVVideoHardwareAcceleration(IBaseFilter videoDecoderFilter)
+        private static void ConfigureSoftwareRgb32(ILAVVideoSettings settings)
+        {
+            const uint fullRange = 2;
+            const LAVOutPixFmts rgb = LAVOutPixFmts.LAVOutPixFmt_RGB32;
+            DsError.ThrowExceptionForHR(settings.SetRGBOutputRange(fullRange));
+            DsError.ThrowExceptionForHR(settings.SetPixelFormat(rgb, true));
+
+            // LAV prefers native YUV formats whenever they are also enabled.
+            foreach (LAVOutPixFmts format in Enum.GetValues(typeof(LAVOutPixFmts)))
+            {
+                if (format != LAVOutPixFmts.LAVOutPixFmt_None && format != rgb)
+                    DsError.ThrowExceptionForHR(settings.SetPixelFormat(format, false));
+            }
+        }
+
+        private void ConfigureLAVVideo(IBaseFilter videoDecoderFilter, VideoRendererType rendererType)
         {
             try
             {
@@ -776,20 +832,18 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
                 }
 
                 if (!EnableLAVHardwareAcceleration)
+                {
+                    if (UseSoftwareRgb32 && rendererType != VideoRendererType.Direct3D11)
+                        ConfigureSoftwareRgb32(settings);
                     return;
+                }
 
-                // Check for CUDA support first since it is generally more performant,
-                // and if not available fallback to DXVA2 Native
-                if (settings.CheckHWAccelSupport(LAVHWAccel.HWAccel_CUDA) > 0)
-                {
-                    // HWAccel = 1 (CUDA)
-                    settings.SetHWAccel(LAVHWAccel.HWAccel_CUDA);
-                }
-                else
-                {
-                    // HWAccel = 4 (DXVA2 Native)
-                    settings.SetHWAccel(LAVHWAccel.HWAccel_DXVA2Native);
-                }
+                // Native D3D11 samples can stay on the same device as the video processor.
+                var acceleration = rendererType == VideoRendererType.Direct3D11
+                    ? LAVHWAccel.HWAccel_D3D11
+                    : settings.CheckHWAccelSupport(LAVHWAccel.HWAccel_CUDA) > 0
+                        ? LAVHWAccel.HWAccel_CUDA : LAVHWAccel.HWAccel_DXVA2Native;
+                DsError.ThrowExceptionForHR(settings.SetHWAccel(acceleration));
 
                 // Codec settings
                 settings.SetHWAccelCodec(LAVVideoHWCodec.HWCodec_H264, true);
@@ -815,11 +869,11 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
                 settings.SetHWAccelDeviceIndex(LAVHWAccel.HWAccel_DXVA2Native, 0xFFFFFFFF, 0);
                 settings.SetHWAccelDeviceIndex(LAVHWAccel.HWAccel_D3D11, 0xFFFFFFFF, 0);
 
-                log.Info("Enabled LAV hardware acceleration: DXVA2 Native.");
+                log.Info("Requested LAV hardware acceleration: {0}.", acceleration);
             }
             catch (Exception ex)
             {
-                log.Error(ex, "Failed to configure LAV Video hardware acceleration.");
+                log.Error(ex, "Failed to configure LAV Video.");
             }
         }
 
@@ -832,31 +886,29 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
         /// </summary>
         public void ApplyHardwareAcceleration(bool enable)
         {
-            // Save position and play state before graph teardown
-            long savedPosition = 0;
-            bool wasPlaying = (PlayerState == PlayerState.Playing);
-
-            try { savedPosition = MediaPosition; } catch { }
-
-            // Hook MediaOpened to restore state BEFORE calling OpenSource
-            // (OpenSource fires InvokeMediaOpened synchronously at its end)
-            void RestoreHandler()
-            {
-                MediaOpened -= RestoreHandler;
-                try { MediaPosition = savedPosition; } catch { }
-                if (wasPlaying)
-                    try { Play(); } catch { }
-                else
-                    try { Pause(); } catch { }
-            }
-
-            MediaOpened += RestoreHandler;
-
-            // Apply flag then let OpenSource fully rebuild the graph + allocator.
-            // OpenSource() calls FreeResources() → old EVR/VMR9 allocator is torn
-            // down → new allocator fires NewAllocatorSurface → WPF backbuffer updates.
             EnableLAVHardwareAcceleration = enable;
-            OpenSource();
+            ReopenSource(VideoRenderer);
+        }
+
+        private void ReopenSource(VideoRendererType renderer)
+        {
+            long position = MediaPosition;
+            bool playing = PlayerState == PlayerState.Playing;
+            double rate = SpeedRatio;
+            OpenSource(renderer);
+            if (m_graph == null)
+                return;
+
+            // MediaOpened resets the position displayed by WPF. A paused
+            // graph will not generate a timer tick at a different position.
+            MediaPosition = position;
+            InvokeMediaPositionChanged(EventArgs.Empty);
+            if (rate != 1)
+                SpeedRatio = rate;
+            if (playing)
+                Play();
+            else
+                Pause();
         }
 
         /// <summary>
@@ -865,6 +917,7 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
         /// </summary>
         protected override void FreeResources()
         {
+            m_usingD3D11 = false;
 #if DEBUG
             /* Remove us from the ROT */
             if (m_dsRotEntry != null)

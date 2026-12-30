@@ -147,7 +147,9 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
     public enum VideoRendererType
     {
         VideoMixingRenderer9 = 0,
-        EnhancedVideoRenderer
+        EnhancedVideoRenderer,
+        /// <summary>Render decoded YUV with D3D11 and share the output surface with WPF.</summary>
+        Direct3D11
     }
 
     /// <summary>
@@ -347,6 +349,13 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
                 m_hasVideo = value;
             }
         }
+
+        /// <summary>
+        /// Optional 32 by 32 row-major threshold ranks (0 to 1023) for reducing
+        /// high precision video to WPF's 8-bit surface. Set before opening a
+        /// Direct3D11 graph. The default uses ordered dithering.
+        /// </summary>
+        public ushort[] VideoDitherMatrix { get; set; }
 
         /// <summary>
         /// Gets the natural pixel width of the current media.
@@ -872,6 +881,11 @@ namespace WPFMediaKit.DirectShow.MediaPlayers
                     break;
                 case VideoRendererType.EnhancedVideoRenderer:
                     renderer = CreateEnhancedVideoRenderer(graph, streamCount);
+                    break;
+                case VideoRendererType.Direct3D11:
+                    var presenter = new D3D11Renderer(graph, VideoDitherMatrix);
+                    RegisterCustomAllocator(presenter);
+                    renderer = presenter.Filter;
                     break;
                 default:
                     throw new ArgumentOutOfRangeException("rendererType");

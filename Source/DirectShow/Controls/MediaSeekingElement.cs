@@ -60,11 +60,8 @@ namespace WPFMediaKit.DirectShow.Controls
         {
             /* If the change came from within our class,
              * ignore this callback */
-            if ((m_ignorePropertyChangedCallback))
-            {
-                m_ignorePropertyChangedCallback = false;
+            if (m_ignorePropertyChangedCallback)
                 return;
-            }
 
             PlayerSetMediaPosition();
         }
@@ -76,12 +73,17 @@ namespace WPFMediaKit.DirectShow.Controls
         /// <param name="value">The value to set the MediaPosition to</param>
         protected void SetMediaPositionInternal(long value)
         {
-            /* Flag that we want to ignore the next
-             *PropertyChangedCallback
-             * If the player is not currently paused!(otherwise it would only react every second seek) */
-            m_ignorePropertyChangedCallback = this.PlayerState != PlayerState.Paused;
-
-            MediaPosition = value;
+            // No callback is raised if the position is unchanged. Scope the
+            // guard to this update so it cannot swallow the next user seek.
+            m_ignorePropertyChangedCallback = true;
+            try
+            {
+                SetCurrentValue(MediaPositionProperty, value);
+            }
+            finally
+            {
+                m_ignorePropertyChangedCallback = false;
+            }
             RaiseEvent(new RoutedEventArgs(MediaPositionChangedEvent, this));
         }
 
