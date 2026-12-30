@@ -25,4 +25,4 @@ using System.Windows;
 
 
 
-[assembly: AssemblyVersion("3.0.3")]
+[assembly: AssemblyVersion("3.0.2")]
